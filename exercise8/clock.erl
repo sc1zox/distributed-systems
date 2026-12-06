@@ -4,41 +4,53 @@
 -export([get/1]).
 
 loop(Secs, Freq, Pausiert) ->
-    loop(Secs, Freq, Pausiert, false).
+    ClockPid = self(),
+    TickRef = make_ref(),
+    TickerPid = spawn(fun() -> ticker(ClockPid, Freq, TickRef) end),
+    loop(Secs, Pausiert, false, TickerPid, TickRef).
 
-loop(Secs, Freq, Pausiert, Logging) ->
+loop(Secs, Pausiert, Logging, TickerPid, TickRef) ->
     receive
         stop ->
+            TickerPid ! {stop, TickRef},
             log(Logging, "stop: ~w~n", [Secs]),
             stopped;
         pause ->
             log(Logging, "pause: ~w~n", [Secs]),
-            loop(Secs, Freq, true, Logging);
+            loop(Secs, true, Logging, TickerPid, TickRef);
         resume ->
             log(Logging, "resume: ~w~n", [Secs]),
-            loop(Secs, Freq, false, Logging);
+            loop(Secs, false, Logging, TickerPid, TickRef);
         {set, Value} ->
             log(Logging, "set: ~w -> ~w~n", [Secs, Value]),
-            loop(Value, Freq, Pausiert, Logging);
+            loop(Value, Pausiert, Logging, TickerPid, TickRef);
         {get, Pid} ->
             log(Logging, "get: ~w~n", [Secs]),
             Pid ! {clock, Secs},
-            loop(Secs, Freq, Pausiert, Logging);
+            loop(Secs, Pausiert, Logging, TickerPid, TickRef);
         log_on ->
-            loop(Secs, Freq, Pausiert, true);
+            loop(Secs, Pausiert, true, TickerPid, TickRef);
         log_off ->
-            loop(Secs, Freq, Pausiert, false)
-% solange eine nachricht rein kommt, die auf das pattern matching passt wird der tick(Secs) nie hochgezählt weil freq immer wieder
-% von vorne los zählt
+            loop(Secs, Pausiert, false, TickerPid, TickRef);
+        {tick, TickRef} ->
+            if
+                Pausiert ->
+                    loop(Secs, true, Logging, TickerPid, TickRef);
+                true ->
+                    NextSecs = Secs + 1,
+                    log(Logging, "tick: ~w~n", [NextSecs]),
+                    loop(NextSecs, false, Logging, TickerPid, TickRef)
+            end
+    end.
+
+% Nachrichten an die Uhr setzen den Timeout im Ticker nicht zurück.
+ticker(ClockPid, Freq, TickRef) ->
+    receive
+        {stop, TickRef} ->
+            stopped
     after Freq ->
-        if
-            Pausiert ->
-                loop(Secs, Freq, true, Logging);
-            true ->
-                NextSecs = Secs + 1,
-                log(Logging, "tick: ~w~n", [NextSecs]),
-                loop(NextSecs, Freq, false, Logging)
-        end
+        ClockPid ! {tick, TickRef},
+        ticker(ClockPid, Freq, TickRef)
     end.
 
 log(Logging, Format, Args) ->
